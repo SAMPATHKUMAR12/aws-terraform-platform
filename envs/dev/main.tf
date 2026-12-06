@@ -9,3 +9,12 @@ module "vpc" {
   cidr_block = "10.0.0.0/16"
   az_count   = 2
 }
+
+
+
+module "ecr" {
+  source = "../../modules/ecr"
+
+  name         = "${local.name}-app"
+  force_delete = true # dev only: lets "terraform destroy" remove it even with images inside
+}
