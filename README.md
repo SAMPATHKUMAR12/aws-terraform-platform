@@ -31,6 +31,29 @@ flowchart TB
   tf -.->|creates| aws
 ```
 
+
+
+### How it works
+
+1. **Terraform** builds everything from code. The `envs/dev` configuration calls three reusable
+   modules (`vpc`, `ecr`, `ecs-service`) and stores its state in an **S3 bucket**, so the
+   state is never lost and two runs can't change things at the same time.
+2. The **VPC** is a private network spread over **two availability zones** (two separate
+   data centres), so the app keeps running if one of them fails.
+3. The **app image** (the FastAPI service from `k8s-gitops-platform`) is stored in **ECR**,
+   tagged with its Git commit SHA. Tags can't be overwritten, and every image is scanned for
+   vulnerabilities on push.
+4. **ECS Fargate** runs the container without any servers to manage. The ECS service keeps the
+   desired number of tasks running, replaces failed ones, and rolls back automatically if a
+   new version fails its health checks.
+5. Users reach the app through the **Application Load Balancer**. It only sends traffic to
+   tasks that pass the `/health` check, and the tasks only accept traffic from the load
+   balancer, never directly from the internet.
+6. Application logs go to **CloudWatch Logs**.
+
+
+
+
 ## What it builds
 
 | Module | Resources | Highlights |
