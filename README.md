@@ -5,8 +5,9 @@
 ![Region](https://img.shields.io/badge/region-eu--central--1-232F3E)
 
 Modular Terraform that builds a production-style AWS environment and runs a containerised
-FastAPI service on **ECS Fargate** behind an **Application Load Balancer**, with remote state
-in **S3**, a two-AZ **VPC**, and a hardened **ECR** registry.
+FastAPI service on **ECS Fargate** in **private subnets** behind an **Application Load Balancer**,
+with outbound access through a **NAT gateway**, remote state in **S3**, a two-AZ **VPC**, and a
+hardened **ECR** registry.
 
 The app image comes from my other project,
 [k8s-gitops-platform](https://github.com/SAMPATHKUMAR12/k8s-gitops-platform):
@@ -22,17 +23,21 @@ that project builds and ships the app; this one builds the cloud it runs on.
    modules (`vpc`, `ecr`, `ecs-service`) and stores its state in an **S3 bucket**, so the
    state is never lost and two runs can't change things at the same time.
 2. The **VPC** is a private network spread over **two availability zones** (two separate
-   data centres), so the app keeps running if one of them fails.
+   data centres), so the app keeps running if one of them fails. Each AZ has a **public subnet**
+   (load balancer, NAT gateway) and a **private subnet** (the app tasks).
 3. The **app image** (the FastAPI service from `k8s-gitops-platform`) is stored in **ECR**,
    tagged with its Git commit SHA. Tags can't be overwritten, and every image is scanned for
    vulnerabilities on push.
 4. **ECS Fargate** runs the container without any servers to manage. The ECS service keeps the
    desired number of tasks running, replaces failed ones, and rolls back automatically if a
    new version fails its health checks.
-5. Users reach the app through the **Application Load Balancer**. It only sends traffic to
-   tasks that pass the `/health` check, and the tasks only accept traffic from the load
-   balancer, never directly from the internet.
-6. Application logs go to **CloudWatch Logs**.
+5. Users reach the app through the **Application Load Balancer** in the public subnets. It only
+   sends traffic to tasks that pass the `/health` check. The tasks run in the **private subnets**
+   with **no public IP**, and only accept traffic from the load balancer.
+6. The tasks reach ECR and CloudWatch through a **NAT gateway** (outbound only). A free **S3
+   gateway endpoint** sends image-layer downloads straight to S3, so they skip the NAT and its
+   data charges.
+7. Application logs go to **CloudWatch Logs**.
 
 ### Terraform layout
 
@@ -47,7 +52,7 @@ flowchart LR
   main --> vpcm["modules/vpc"]
   main --> ecrm["modules/ecr"]
   main --> ecsm["modules/ecs-service"]
-  vpcm -->|"vpc_id, public_subnet_ids"| ecsm
+  vpcm -->|"vpc_id, public + private subnet ids"| ecsm
   ecrm -->|"repository_url"| ecsm
   env -.->|"state key dev/terraform.tfstate"| s3
 ```
@@ -60,7 +65,7 @@ feed other modules' inputs, and Terraform derives the build order from these ref
 | Area | Tools and services |
 |---|---|
 | Infrastructure as Code | Terraform (modules, remote state, `default_tags`, input validation) |
-| Networking | Amazon VPC, subnets across 2 AZs, internet gateway, route tables, security groups |
+| Networking | Amazon VPC, public and private subnets across 2 AZs, internet gateway, NAT gateway with Elastic IP, S3 gateway endpoint, route tables, security groups |
 | Compute | Amazon ECS on AWS Fargate |
 | Load balancing | Application Load Balancer, target group with health checks |
 | Containers | Amazon ECR, Docker |
@@ -73,7 +78,7 @@ feed other modules' inputs, and Terraform derives the build order from these ref
 | Module | Resources | Highlights |
 |---|---|---|
 | `bootstrap` | S3 state bucket | Versioning, AES-256 encryption, public access blocked, `prevent_destroy` |
-| `modules/vpc` | VPC, internet gateway, 2 public + 2 private subnets, route tables | Subnets computed with `cidrsubnet()`, input validation, no public IPs by default |
+| `modules/vpc` | VPC, internet gateway, 2 public + 2 private subnets, NAT gateway(s) with Elastic IPs, route tables, S3 gateway endpoint | One shared NAT (dev) or one per AZ (prod) with a single switch, `moved` block for a safe refactor, input validation |
 | `modules/ecr` | ECR repository + lifecycle policy | Immutable tags, scan on push, keeps the last 10 images |
 | `modules/ecs-service` | ALB, target group, listener, security groups, IAM role, log group, ECS cluster, task definition, service | Least-privilege security groups, read-only root filesystem, deployment circuit breaker with automatic rollback |
 
@@ -98,8 +103,12 @@ envs/
 | `name` | string | required | Name prefix for all resources |
 | `cidr_block` | string | `10.0.0.0/16` | VPC address range |
 | `az_count` | number | `2` | Availability zones to use (validated: 2 or 3) |
+| `enable_nat_gateway` | bool | `false` | Create NAT gateway(s) for outbound access from private subnets |
+| `single_nat_gateway` | bool | `true` | One shared NAT (cheaper) instead of one per AZ (highly available) |
+| `enable_s3_gateway_endpoint` | bool | `true` | Free S3 gateway endpoint on the private route tables |
 
-Outputs: `vpc_id`, `vpc_cidr_block`, `public_subnet_ids`, `private_subnet_ids`
+Outputs: `vpc_id`, `vpc_cidr_block`, `public_subnet_ids`, `private_subnet_ids`,
+`private_route_table_ids`, `nat_gateway_ids`, `nat_public_ips`
 
 ### `modules/ecr`
 
@@ -117,7 +126,9 @@ Outputs: `repository_url`, `repository_name`, `repository_arn`
 |---|---|---|---|
 | `name` | string | required | Name prefix for all resources |
 | `vpc_id` | string | required | VPC to deploy into |
-| `subnet_ids` | list(string) | required | Subnets for the load balancer and tasks |
+| `alb_subnet_ids` | list(string) | required | Public subnets for the load balancer |
+| `task_subnet_ids` | list(string) | required | Subnets for the tasks (private) |
+| `assign_public_ip` | bool | `false` | Give tasks a public IP (only for public subnets without NAT) |
 | `image` | string | required | Full image URI including tag |
 | `app_version` | string | required | Passed to the app as `APP_VERSION` |
 | `container_port` | number | `8000` | Port the app listens on |
@@ -138,8 +149,11 @@ Outputs: `url`, `cluster_name`, `service_name`, `log_group_name`, `alb_arn_suffi
   with local state, which solves the "where does the state bucket's state live" problem.
 - **Reusable modules:** each building block is a module with typed, validated inputs and clear
   outputs; environments only wire modules together.
+- **Private tasks:** the Fargate tasks run in private subnets with no public IP. Only the load
+  balancer and the NAT gateway sit in the public subnets.
 - **Security groups reference each other:** the ALB accepts HTTP from the internet; the tasks
-  accept port 8000 **only from the ALB security group**, independent of IP addresses.
+  accept port 8000 **only from the ALB security group**, independent of IP addresses. Task
+  outbound traffic is limited to HTTPS (443).
 - **Least-privilege IAM:** the task execution role can only pull from ECR and write logs.
 - **Immutable, traceable images:** ECR tags cannot be overwritten; images are tagged with the
   Git commit SHA of the application repository.
@@ -153,9 +167,11 @@ Outputs: `url`, `cluster_name`, `service_name`, `log_group_name`, `alb_arn_suffi
 
 This is a portfolio environment, so it is designed to be cheap and disposable:
 
-- **No NAT Gateway** (about $35/month even when idle). Tasks run in public subnets with public
-  IPs, but the task security group only allows traffic from the load balancer. In production,
-  tasks would run in private subnets behind a NAT Gateway or VPC endpoints.
+- **One shared NAT gateway in dev:** a NAT gateway is billed every hour, so dev uses a single
+  one. Setting `single_nat_gateway = false` creates one per AZ, so losing one AZ does not cut
+  off outbound access for the other (the production setting).
+- **S3 gateway endpoint:** free, and keeps ECR image-layer downloads off the NAT, which charges
+  per GB processed.
 - **Fargate instead of EKS:** EKS charges for its control plane around the clock. Fargate with
   the smallest task size (0.25 vCPU, 0.5 GB) keeps the dev environment at roughly
   $1.5–2 per day while running.
@@ -172,10 +188,11 @@ Approximate on-demand prices for eu-central-1; check the
 |---|---|---|
 | Application Load Balancer | ~$0.03 | plus a small usage-based charge |
 | Fargate task (0.25 vCPU, 0.5 GB) | ~$0.015 | per running task |
-| Public IPv4 addresses (ALB + task) | ~$0.015 | about $0.005 per address |
+| NAT gateway | ~$0.05 | plus ~$0.05 per GB processed |
+| Public IPv4 addresses (ALB + NAT Elastic IP) | ~$0.015 | about $0.005 per address; tasks have none |
 | ECR, S3 state, CloudWatch Logs | cents per month | tiny storage and log volumes |
 | VPC, subnets, internet gateway, security groups | free | |
-| **Total while running** | **~$0.06 (~$1.5 per day)** | destroyed when not in use |
+| **Total while running** | **~$0.11 (~$2.6 per day)** | destroyed when not in use |
 
 ## Usage
 
@@ -236,19 +253,37 @@ terraform destroy
 
 ## Screenshots
 
+**VPC resource map:** public and private subnets in 2 AZs, the private route table connected to
+the NAT gateway and the S3 gateway endpoint
+
+![VPC resource map](docs/images/vpc-resource-map.png)
+
+**Private route table:** `0.0.0.0/0` goes to the NAT gateway, S3 traffic (prefix list) goes to
+the gateway endpoint, everything inside the VPC stays local
+
+![Private route table](docs/images/private-route-table.png)
+
+**NAT gateway** in the public subnet of eu-central-1a, with its Elastic IP
+
+![NAT gateway](docs/images/nat-gateway.png)
+
 | | |
 |---|---|
-| ![VPC resource map](docs/images/vpc-resource-map.png) | ![App response](docs/images/app-response.png) |
-| VPC resource map: subnets, route tables and gateway | App served through the load balancer |
-| ![ECS service](docs/images/ecs-service.png) | ![Healthy targets](docs/images/target-health.png) |
-| ECS service with running tasks | Healthy targets in the target group |
+| ![ECS service](docs/images/ecs-service.png) | ![App response](docs/images/app-response.png) |
+| ECS service with its task running in a private subnet | App served through the load balancer |
+| ![Healthy targets](docs/images/target-health.png) | |
+| Healthy target in the target group | |
 
 ## Challenges and lessons learned
 
 - **Bootstrapping state:** the state bucket cannot store its own state, so it is created by a
   separate configuration with local state and protected with `prevent_destroy`.
-- **No NAT, still locked down:** running tasks in public subnets saves money, so isolation is
-  enforced by security groups that only accept traffic from the load balancer.
+- **Moving tasks into private subnets:** without a public IP, tasks still need outbound access to
+  pull images and send logs, so the private route table sends `0.0.0.0/0` to a NAT gateway in a
+  public subnet, and an S3 gateway endpoint carries the image layers.
+- **Refactoring without downtime:** turning the private route table into a list (one per NAT)
+  would normally destroy and recreate it; a `moved` block tells Terraform it is the same
+  resource, so the change is applied in place.
 - **Fargate networking:** Fargate tasks need `awsvpc` mode and an `ip` target type on the target
   group, because there are no EC2 instances to register.
 - **Read-only containers:** the container runs with a read-only root filesystem, which required
@@ -263,4 +298,5 @@ terraform destroy
 - [ ] GitHub Actions: `fmt`, `validate`, tflint and Trivy scan on pull requests, with `terraform plan` posted as a PR comment
 - [ ] OIDC authentication to AWS (no stored credentials), apply on merge, manual approval for prod, destroy workflow
 - [ ] HTTPS with ACM and a custom domain
-- [ ] Private subnets for tasks with VPC endpoints
+- [x] Private subnets for tasks behind a NAT gateway, with an S3 gateway endpoint
+- [ ] VPC endpoints for ECR and CloudWatch Logs as a NAT-free alternative

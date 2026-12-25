@@ -14,9 +14,9 @@ provider "aws" {
 
   default_tags {
     tags = {
-        project = "aws-terraform-platform"
-        Managed_by = "terraform"
-        Component = "bootstrap"
+      project    = "aws-terraform-platform"
+      Managed_by = "terraform"
+      Component  = "bootstrap"
     }
   }
 }
