@@ -5,12 +5,12 @@ locals {
   bucket_name = "tfstate-${data.aws_caller_identity.current.account_id}-${var.region}"
 }
 
-resource "aws_s3_bucket" "state" {  
-    bucket = local.bucket_name
-    
-    lifecycle {
-        prevent_destroy = true
-    } 
+resource "aws_s3_bucket" "state" {
+  bucket = local.bucket_name
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 
