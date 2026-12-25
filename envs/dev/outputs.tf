@@ -25,3 +25,7 @@ output "ecs_cluster_name" {
 output "ecs_service_name" {
   value = module.app.service_name
 }
+
+output "nat_public_ips" {
+  value = module.vpc.nat_public_ips
+}

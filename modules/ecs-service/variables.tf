@@ -8,10 +8,7 @@ variable "vpc_id" {
   type        = string
 }
 
-variable "subnet_ids" {
-  description = "Public subnets for the load balancer and tasks"
-  type        = list(string)
-}
+
 
 variable "image" {
   description = "Full container image URI including tag"
@@ -61,6 +58,22 @@ variable "log_retention_days" {
 
 variable "container_insights" {
   description = "Enable ECS Container Insights (extra CloudWatch cost)"
+  type        = bool
+  default     = false
+}
+
+variable "alb_subnet_ids" {
+  description = "Public subnets for the load balancer"
+  type        = list(string)
+}
+
+variable "task_subnet_ids" {
+  description = "Subnets for the ECS tasks (private in this setup)"
+  type        = list(string)
+}
+
+variable "assign_public_ip" {
+  description = "Give tasks a public IP (only needed in public subnets without a NAT gateway)"
   type        = bool
   default     = false
 }
