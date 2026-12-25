@@ -69,9 +69,9 @@ resource "aws_ecs_service" "this" {
   health_check_grace_period_seconds = 30
 
   network_configuration {
-    subnets          = var.subnet_ids
+    subnets          = var.task_subnet_ids
     security_groups  = [aws_security_group.tasks.id]
-    assign_public_ip = true # no NAT gateway; the task SG still only allows the ALB
+    assign_public_ip = var.assign_public_ip
   }
 
   load_balancer {
