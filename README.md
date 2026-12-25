@@ -15,7 +15,7 @@ that project builds and ships the app; this one builds the cloud it runs on.
 
 ## Architecture
 
-![aws-terraform-platform architecture](docs/images/architecture.svg)
+![aws-terraform-platform architecture](docs/images/architecture-nat.svg)
 
 ### How it works
 
@@ -256,7 +256,7 @@ terraform destroy
 **VPC resource map:** public and private subnets in 2 AZs, the private route table connected to
 the NAT gateway and the S3 gateway endpoint
 
-![VPC resource map](docs/images/vpc-resource-map.png)
+![VPC resource map](docs/images/vpc-resource-map-nat.png)
 
 **Private route table:** `0.0.0.0/0` goes to the NAT gateway, S3 traffic (prefix list) goes to
 the gateway endpoint, everything inside the VPC stays local
@@ -269,7 +269,7 @@ the gateway endpoint, everything inside the VPC stays local
 
 | | |
 |---|---|
-| ![ECS service](docs/images/ecs-service.png) | ![App response](docs/images/app-response.png) |
+| ![ECS service](docs/images/ecs-service-private.png) | ![App response](docs/images/app-response.png) |
 | ECS service with its task running in a private subnet | App served through the load balancer |
 | ![Healthy targets](docs/images/target-health.png) | |
 | Healthy target in the target group | |
